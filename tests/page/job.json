@@ -1,0 +1,9 @@
+{
+  "path": "/?first",
+  "script": "await winbench.key.press('w'); await winbench.mouse.down(40, 50); await winbench.mouse.up(40, 50); winbench.log('half', { way: true }); await winbench.picture('test page'); const before = localStorage.seen ?? null; localStorage.seen = 'yes'; let refused; try { await winbench.key.down('PrintScreen') } catch (e) { refused = e.message } console.error('on purpose'); return { keys, before, refused, secure: isSecureContext, gpu: 'gpu' in navigator, query: location.search, frames: await winbench.frames(60) }",
+  "width": 900,
+  "height": 600,
+  "cold": 1,
+  "warm": 1,
+  "timeout": 60
+}
