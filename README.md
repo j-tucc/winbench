@@ -66,6 +66,14 @@ The report has the machine, its monitor and power plan and, for each run, how bu
 
 **Cold is only as cold as Chrome.** A graphics driver keeps shaders of its own outside the profile, and Winbench does not clear those.
 
+## What it writes to the PC
+
+Each profile, with Chrome's temporary files, is one folder in `%LOCALAPPDATA%\Winbench\profiles`, and is deleted when its last run ends. If Chrome or the PC crashes, it is deleted before the next job. Pictures and reports are sent, and never written there.
+
+Chrome fetches no components or models of its own. Without warm runs it also does not cache the files of the page, because nothing would read them. `profile_bytes` in the report is what a run left in its profile, and `profile_parts` says where most of that was.
+
+Between jobs there is only the program, its key, the paired computers, a log of at most a megabyte, and an update if one waits. `winbenchctl info` lists them under `kept`, with their sizes.
+
 ## What a paired computer can do
 
 - It can open pages of its own server in a new Chrome profile, run JavaScript in them, and press keys and take pictures there.

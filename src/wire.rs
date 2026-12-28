@@ -112,6 +112,16 @@ pub struct Info {
     pub paused: bool,
     pub busy: bool,
     pub machine: Machine,
+    /// Everything that Winbench has on the PC now.
+    #[serde(default)]
+    pub kept: Vec<Kept>,
+}
+
+/// A file, or a folder with all that is in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub name: String,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +167,11 @@ pub struct Run {
     pub page: Value,
     /// From the start of loading until the page's load event, in milliseconds.
     pub load_ms: f64,
+    /// The size of the profile after the run, in bytes, and the largest files and folders in it. All of it is deleted.
+    #[serde(default)]
+    pub profile_bytes: u64,
+    #[serde(default)]
+    pub profile_parts: Vec<Kept>,
     pub result: Value,
     /// Errors that the page or the browser wrote.
     pub problems: Vec<String>,

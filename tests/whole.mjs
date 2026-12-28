@@ -81,7 +81,9 @@ const running = () => withAgent('running', 47912, ['--unlisted'], async ({ own, 
   const { runs } = JSON.parse(ran.out)
   console.log(JSON.stringify(runs.map(({ result, ...run }) => ({ ...run, result: { ...result, frames: result.frames.length } })), null, 1))
   assert.deepEqual(runs.map((run) => [run.cold, run.result.before]), [[true, null], [false, 'yes']])
-  for (const { result, page, problems, load_ms } of runs) {
+  for (const { result, page, problems, load_ms, profile_bytes, profile_parts } of runs) {
+    assert.ok(profile_bytes > 0 && profile_bytes < 60e6 && profile_parts.length > 1, `${profile_bytes} ${JSON.stringify(profile_parts)}`)
+    assert.ok(!profile_parts.some((part) => /optimization_guide/.test(part.name)))
     assert.deepEqual(result.keys, ['KeyW', 'mouse 40 50'])
     assert.match(result.refused, /no such key/)
     assert.deepEqual([result.secure, result.gpu, result.query, result.frames.length], [true, true, '?first', 60])
@@ -102,7 +104,10 @@ const running = () => withAgent('running', 47912, ['--unlisted'], async ({ own, 
   assert.match(slow.said, /longer than 10 s/)
   // Nothing is left of the profiles, and the agent is free again.
   assert.deepEqual(await readdir(join(own, 'agent', 'profiles')), [])
-  assert.equal(JSON.parse((await control(['info'])).out).busy, false)
+  const { busy, kept } = JSON.parse((await control(['info'])).out)
+  assert.equal(busy, false)
+  assert.deepEqual(kept.map((one) => one.name).sort(), ['identity.json', 'paired.json', 'profiles', 'winbench.log'])
+  assert.equal(kept.find((one) => one.name === 'profiles').bytes, 0)
 })
 
 try {

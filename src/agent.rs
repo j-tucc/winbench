@@ -200,6 +200,7 @@ impl Agent {
             paused: self.paused.load(Ordering::Relaxed),
             busy: self.busy().is_some(),
             machine: machine::machine(),
+            kept: files::kept(&self.folder),
         }
     }
 

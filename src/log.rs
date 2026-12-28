@@ -2,24 +2,23 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{Seek, SeekFrom, Write},
     path::Path,
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const MOST: u64 = 1 << 20;
 static FILE: OnceLock<Mutex<File>> = OnceLock::new();
 
-/// Also write to this file. It starts anew once it is larger than a megabyte.
+/// Also write to this file. It starts anew whenever it is larger than a megabyte.
 pub fn to(path: &Path) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let large = std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20);
-    let mut options = OpenOptions::new();
-    options.create(true);
-    if large { options.write(true).truncate(true) } else { options.append(true) };
-    let _ = FILE.set(Mutex::new(options.open(path)?));
+    let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    file.seek(SeekFrom::End(0))?;
+    let _ = FILE.set(Mutex::new(file));
     Ok(())
 }
 
@@ -32,6 +31,9 @@ pub fn line(text: impl AsRef<str>) {
     if let Some(file) = FILE.get()
         && let Ok(mut file) = file.lock()
     {
+        if file.stream_position().is_ok_and(|at| at > MOST) && file.set_len(0).is_ok() {
+            let _ = file.rewind();
+        }
         let _ = file.write_all(line.as_bytes());
     }
 }

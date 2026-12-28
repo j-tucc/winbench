@@ -58,7 +58,12 @@ fn arguments(job: &Job, profile: &Path) -> Vec<String> {
         "--disable-background-timer-throttling",
         "--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding",
-        "--disable-features=CalculateNativeWinOcclusion,Translate",
+        // The rest are models for Chrome's own helpers, which it would fetch anew into every profile.
+        "--disable-features=CalculateNativeWinOcclusion,Translate,OptimizationGuideModelDownloading,\
+         OptimizationHints,OptimizationHintsFetching,OptimizationTargetPrediction,OptimizationGuideOnDeviceModel",
+        "--disable-default-apps",
+        "--disable-domain-reliability",
+        "--no-pings",
         "--allow-pre-commit-input",
         "--window-position=0,0",
     ]
@@ -70,6 +75,8 @@ fn arguments(job: &Job, profile: &Path) -> Vec<String> {
         all.push(format!("--force-device-scale-factor={scale}"));
     }
     for (wanted, argument) in [
+        // Nothing will read the files of the page again, so do not write them down. 1 is the least there is.
+        (job.warm == 0, "--disk-cache-size=1"),
         (!job.sound, "--mute-audio"),
         (job.uncapped, "--disable-gpu-vsync"),
         (job.uncapped, "--disable-frame-rate-limit"),
@@ -164,8 +171,12 @@ impl Chrome {
         if ports.exists() {
             std::fs::remove_file(&ports)?;
         }
+        // What Chrome keeps for a moment goes with the profile too, and not to the user's own folder for that.
+        let passing = profile.join("Temp");
+        std::fs::create_dir_all(&passing)?;
         let mut child = Command::new(path)
             .args(arguments(job, profile))
+            .envs(["TEMP", "TMP", "TMPDIR"].map(|name| (name, &passing)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

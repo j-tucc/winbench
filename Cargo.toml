@@ -1,6 +1,6 @@
 [package]
 name = "winbench"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Runs browser benchmarks on a Windows PC for a paired computer on the same network"

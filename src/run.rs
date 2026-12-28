@@ -3,7 +3,7 @@
 use crate::{
     VERSION,
     chrome::{Chrome, Line, exception},
-    log, machine, tunnel,
+    files, log, machine, tunnel,
     wire::{Answer, Job, Report, Run},
 };
 use anyhow::{Context, Result, bail};
@@ -179,8 +179,8 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        // Windows may hold a file for a moment after Chrome has closed. Whatever is left goes at the next start.
-        for _ in 0..10 {
+        // Windows may hold a file for a moment after Chrome has closed. Whatever is left goes before the next job.
+        for _ in 0..25 {
             if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
                 return;
             }
@@ -201,6 +201,7 @@ pub async fn run(
     if machine::locked() {
         bail!("the PC is locked, so Chrome could not draw. Unlock it and try again");
     }
+    tidy(&profiles);
     let _awake = machine::awake();
     let mut report = Report { winbench: VERSION.to_owned(), machine: machine::machine(), job: job.clone(), runs: Vec::new() };
     // One address for all runs, because Chrome keeps what it caches by the address of the page.
@@ -228,6 +229,9 @@ pub async fn run(
             reason = connection.closed() => return Err(reason).context("the controller has gone"),
         };
         one.problems = problems;
+        one.profile_parts = files::kept(&profile.0);
+        one.profile_bytes = one.profile_parts.iter().map(|k| k.bytes).sum();
+        one.profile_parts.truncate(6);
         one.error = ended.err().map(|e| format!("{e:#}"));
         let failed = one.error.is_some();
         report.runs.push(one);
@@ -390,7 +394,7 @@ fn problem(method: &str, params: &Value) -> Option<String> {
     Some(text.chars().take(1000).collect())
 }
 
-/// Throw away profiles that a crash left.
+/// Throw away profiles that a crash left. Only one job runs at a time, so none of them is in use.
 pub fn tidy(profiles: &Path) {
     if profiles.exists()
         && let Err(e) = std::fs::remove_dir_all(profiles)
