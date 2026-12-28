@@ -1,0 +1,38 @@
+# After each release: an older Winbench must find it, check it and put it in its own place.
+name: Update
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+permissions:
+  contents: read
+env:
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+jobs:
+  update:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: update-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: sed -i '0,/^version = .*/s//version = "0.0.1"/' Cargo.toml
+      - run: cargo build --bin winbench
+      - run: |
+          mkdir pc && cp target/debug/winbench.exe pc/
+          pc/winbench.exe --version | grep -x "winbench 0.0.1"
+          pc/winbench.exe --folder pc/kept --update-now
+          cat pc/kept/winbench.log
+          latest=$(gh release view --json tagName --jq .tagName)
+          pc/winbench.exe --version | grep -x "winbench ${latest#v}"
+          gh release download "$latest" --pattern winbench.exe --dir asked && cmp asked/winbench.exe pc/winbench.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
