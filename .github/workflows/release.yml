@@ -23,6 +23,9 @@ jobs:
       - run: node tests/whole.mjs
         env:
           PROFILE: release
+      - run: node tests/tray.mjs
+        env:
+          PROFILE: release
       - uses: actions/attest-build-provenance@v3
         with:
           subject-path: target/release/winbench.exe
