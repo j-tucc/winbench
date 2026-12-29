@@ -32,10 +32,14 @@ target/debug/winbenchctl run job.json --port 5173 > report.json
 target/debug/winbenchctl open "/?test" --port 5173
 ```
 
-This opens the page on the PC, with sound, and leaves it open until you close its window. The command ends then, and so does the page if the command, your computer or the network ends first. `--fullscreen` fills the screen and `--mute` keeps it silent. It needs version 0.2.0 on both computers. 
+This opens the page on the PC and leaves it open until you close its window. The command ends then, and so does the page if the command, your computer or the network ends first. `--fullscreen` fills the screen. It needs version 0.2.0 on both computers. 
 The profile is new each time and deleted afterwards, so the page finds nothing that it saved before, and Windows compiles its shaders anew. `--keep my-game` keeps a profile of that name on the PC for the next time.
 
 `run` takes `--keep` too, for a quick look at a build. Its first run is then cold only if there is no such profile yet, and the report says which it was. Without `--keep`, every benchmark starts with a new profile.
+
+## Sound
+
+A page is silent unless the command says `--sound`, which both `open` and `run` take. A job file cannot turn it on.
 
 ## A job
 
@@ -61,7 +65,6 @@ The profile is new each time and deleted afterwards, so the page finds nothing t
 | `warm` | Runs after those, with the profile of the last one | 0 |
 | `uncapped` | Do not wait for the monitor | `false` |
 | `exact_gpu_times` | WebGPU timestamps that are not rounded to 0.1 ms | `false` |
-| `sound` | Let the page be heard | `false` |
 | `software_webgpu` | Draw WebGPU on the processor | `false` |
 | `timeout` | The most seconds for one run | 300 |
 

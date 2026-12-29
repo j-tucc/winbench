@@ -1,6 +1,6 @@
 //! The command on the computer that wants to know how fast something is on the PC.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::{Parser, Subcommand};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -62,9 +62,9 @@ enum What {
         /// Keep the page's profile on the PC under this name, so that it starts faster and finds what it saved
         #[arg(long)]
         keep: Option<String>,
-        /// Keep the page silent
+        /// Let the page be heard. It is silent without this
         #[arg(long)]
-        mute: bool,
+        sound: bool,
     },
     /// Run a job and write the report to standard output, as JSON
     Run {
@@ -76,6 +76,9 @@ enum What {
         /// Use the kept profile of this name, as open does, instead of what the job says
         #[arg(long)]
         keep: Option<String>,
+        /// Let the page be heard. It is silent without this, and a job cannot ask for it
+        #[arg(long)]
+        sound: bool,
         /// Put pictures in this folder
         #[arg(long, default_value = "results")]
         out: PathBuf,
@@ -138,6 +141,13 @@ fn read_job(path: &Path) -> Result<Job> {
     serde_json::from_str(&text).context("the job is not right")
 }
 
+/// Only the command itself can let a page be heard, so that no job file plays sound unexpectedly.
+fn with_sound(mut job: Job, sound: bool) -> Result<Job> {
+    ensure!(sound || !job.sound, "a job cannot turn the sound on: take \"sound\" out of it, and add --sound to the command to hear it");
+    job.sound = sound;
+    Ok(job)
+}
+
 async fn ask(connection: &Connection, ask: &Ask) -> Result<(SendStream, RecvStream)> {
     let (mut send, receive) = connection.open_bi().await?;
     wire::send(&mut send, ask).await?;
@@ -171,14 +181,14 @@ impl Controller {
                 println!("{}", serde_json::to_string_pretty(&self.info(&connection).await?)?);
                 Ok(true)
             }
-            What::Open { path, port, fullscreen, keep, mute } => {
-                let job = json!({ "path": path, "fullscreen": fullscreen, "sound": !mute, "until_closed": true, "keep": keep });
+            What::Open { path, port, fullscreen, keep, sound } => {
+                let job = json!({ "path": path, "fullscreen": fullscreen, "sound": sound, "until_closed": true, "keep": keep });
                 let job: Job = serde_json::from_value(job)?;
                 job.check()?;
                 self.run(job, port, Path::new("results")).await
             }
-            What::Run { job, port, keep, out } => {
-                let mut job = read_job(&job)?;
+            What::Run { job, port, keep, sound, out } => {
+                let mut job = with_sound(read_job(&job)?, sound)?;
                 job.keep = keep.or(job.keep);
                 job.check()?;
                 self.run(job, port, &out).await
@@ -321,5 +331,32 @@ impl Controller {
             eprintln!("A run failed: {problem}");
         }
         Ok(report.runs.iter().all(|r| r.error.is_none()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heard(words: &[&str]) -> Option<bool> {
+        match Arguments::parse_from(words).what {
+            What::Open { sound, .. } | What::Run { sound, .. } => Some(sound),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_page_is_silent_unless_the_command_says_sound() -> Result<()> {
+        assert_eq!(heard(&["winbenchctl", "open", "/", "--port", "1"]), Some(false));
+        assert_eq!(heard(&["winbenchctl", "open", "/", "--port", "1", "--sound"]), Some(true));
+        assert_eq!(heard(&["winbenchctl", "run", "job.json", "--port", "1"]), Some(false));
+        assert_eq!(heard(&["winbenchctl", "run", "job.json", "--port", "1", "--sound"]), Some(true));
+
+        let quiet: Job = serde_json::from_str(r#"{ "path": "/" }"#)?;
+        let loud: Job = serde_json::from_str(r#"{ "path": "/", "sound": true }"#)?;
+        assert!(!with_sound(quiet.clone(), false)?.sound);
+        assert!(with_sound(quiet, true)?.sound);
+        assert!(with_sound(loud, false).is_err());
+        Ok(())
     }
 }
