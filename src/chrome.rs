@@ -76,7 +76,7 @@ fn arguments(job: &Job, profile: &Path) -> Vec<String> {
     }
     for (wanted, argument) in [
         // Nothing will read the files of the page again, so do not write them down. 1 is the least there is.
-        (job.warm == 0, "--disk-cache-size=1"),
+        (job.warm == 0 && !job.until_closed && job.keep.is_none(), "--disk-cache-size=1"),
         (!job.sound, "--mute-audio"),
         (job.uncapped, "--disable-gpu-vsync"),
         (job.uncapped, "--disable-frame-rate-limit"),
@@ -205,6 +205,13 @@ impl Chrome {
             .await
             .context("Chrome opened no window")??;
         Ok(Self { child, browser, page, target, events })
+    }
+
+    /// Whether the page's window is still there.
+    pub async fn is_open(&self) -> bool {
+        let targets = self.browser.ask("Target.getTargets", json!({})).await.unwrap_or_default();
+        let targets = targets.get("targetInfos").and_then(Value::as_array);
+        targets.into_iter().flatten().any(|t| t.get("targetId").and_then(Value::as_str) == Some(&self.target))
     }
 
     /// Close it as a person would, so that it writes its caches, and end it if that takes too long.

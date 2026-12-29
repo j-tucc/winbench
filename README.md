@@ -26,6 +26,17 @@ target/debug/winbenchctl run job.json --port 5173 > report.json
 
 `--port` is that of the server on your computer that has the page. It may listen on localhost only: the browser on the PC reaches it through Winbench's own connection, and sees the page on `127.0.0.1`. That also makes it a secure context, which WebGPU needs.
 
+## Use a page yourself
+
+```sh
+target/debug/winbenchctl open "/?test" --port 5173
+```
+
+This opens the page on the PC, with sound, and leaves it open until you close its window. The command ends then, and so does the page if the command, your computer or the network ends first. `--fullscreen` fills the screen and `--mute` keeps it silent. It needs version 0.2.0 on both computers. 
+The profile is new each time and deleted afterwards, so the page finds nothing that it saved before, and Windows compiles its shaders anew. `--keep my-game` keeps a profile of that name on the PC for the next time.
+
+`run` takes `--keep` too, for a quick look at a build. Its first run is then cold only if there is no such profile yet, and the report says which it was. Without `--keep`, every benchmark starts with a new profile.
+
 ## A job
 
 ```json
@@ -54,6 +65,9 @@ target/debug/winbenchctl run job.json --port 5173 > report.json
 | `software_webgpu` | Draw WebGPU on the processor | `false` |
 | `timeout` | The most seconds for one run | 300 |
 
+| `until_closed` | Leave the page open for a person, until they close its window. It has one run, no script and no `timeout`, and fills the desktop | `false` |
+| `keep` | The name of a profile to keep on the PC and use again. Needs `cold` to be 1 | |
+
 In the page, a script has:
 
 - `winbench.key.down(key)`, `.up(key)` and `.press(key)`: letters, digits, `F1` to `F12`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, the arrows, `Shift`, `Control` and `Alt`
@@ -69,6 +83,8 @@ The report has the machine, its monitor and power plan and, for each run, how bu
 ## What it writes to the PC
 
 Each profile, with Chrome's temporary files, is one folder in `%LOCALAPPDATA%\Winbench\profiles`, and is deleted when its last run ends. If Chrome or the PC crashes, it is deleted before the next job. Pictures and reports are sent, and never written there.
+
+The exception is a page that was opened or run with `--keep`: its profile stays in `%LOCALAPPDATA%\Winbench\kept`, in a folder of its name, until you delete that folder or uninstall Winbench.
 
 Chrome fetches no components or models of its own. Without warm runs it also does not cache the files of the page, because nothing would read them. `profile_bytes` in the report is what a run left in its profile, and `profile_parts` says where most of that was.
 

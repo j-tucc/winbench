@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::{Parser, Subcommand};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use semver::Version;
+use serde_json::json;
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr},
@@ -18,6 +20,9 @@ use winbench::{
     tunnel,
     wire::{self, Answer, Ask, Info, Job},
 };
+
+/// The first version that can leave a page open and keep a profile.
+const KEEPS: Version = Version::new(0, 2, 0);
 
 #[derive(Parser)]
 #[command(version, about = "Runs browser benchmarks on a PC that runs Winbench")]
@@ -43,6 +48,24 @@ enum What {
     Pair,
     /// Say what the PC is, as JSON
     Info,
+    /// Open a page on the PC for somebody to use, and wait until they close its window
+    Open {
+        /// The path of the page on the local server, such as /?test
+        #[arg(default_value = "/")]
+        path: String,
+        /// The port of the local server that has the page
+        #[arg(long)]
+        port: u16,
+        /// Fill the whole screen. F11 leaves that
+        #[arg(long)]
+        fullscreen: bool,
+        /// Keep the page's profile on the PC under this name, so that it starts faster and finds what it saved
+        #[arg(long)]
+        keep: Option<String>,
+        /// Keep the page silent
+        #[arg(long)]
+        mute: bool,
+    },
     /// Run a job and write the report to standard output, as JSON
     Run {
         /// The job, as JSON, or - for standard input
@@ -50,6 +73,9 @@ enum What {
         /// The port of the local server that has the page
         #[arg(long)]
         port: u16,
+        /// Use the kept profile of this name, as open does, instead of what the job says
+        #[arg(long)]
+        keep: Option<String>,
         /// Put pictures in this folder
         #[arg(long, default_value = "results")]
         out: PathBuf,
@@ -145,8 +171,15 @@ impl Controller {
                 println!("{}", serde_json::to_string_pretty(&self.info(&connection).await?)?);
                 Ok(true)
             }
-            What::Run { job, port, out } => {
-                let job = read_job(&job)?;
+            What::Open { path, port, fullscreen, keep, mute } => {
+                let job = json!({ "path": path, "fullscreen": fullscreen, "sound": !mute, "until_closed": true, "keep": keep });
+                let job: Job = serde_json::from_value(job)?;
+                job.check()?;
+                self.run(job, port, Path::new("results")).await
+            }
+            What::Run { job, port, keep, out } => {
+                let mut job = read_job(&job)?;
+                job.keep = keep.or(job.keep);
                 job.check()?;
                 self.run(job, port, &out).await
             }
@@ -254,6 +287,12 @@ impl Controller {
             bail!("no server answers on port {port} of this computer");
         }
         let connection = self.connect().await?;
+        if job.until_closed || job.keep.is_some() {
+            let version = self.info(&connection).await?.version;
+            if Version::parse(&version)? < KEEPS {
+                bail!("the PC has Winbench {version}, and this needs {KEEPS}. Install it from Winbench's tray menu there");
+            }
+        }
         let serving = tokio::spawn(tunnel::serve(connection.clone(), port));
         let (_send, mut receive) = ask(&connection, &Ask::Run(Box::new(job))).await?;
         let (mut run, mut pictures) = (0, 0);

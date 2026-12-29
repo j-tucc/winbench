@@ -10,9 +10,17 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
+/// The TCP port, on the PC itself only, of a page whose profile is kept.
+const SAME: u16 = 47812;
+
 /// On the agent: a local address whose every connection goes to the controller. It ends when the future is dropped.
-pub async fn listen() -> Result<(SocketAddr, TcpListener)> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+/// With `same`, it is the same one each time if that is free, because Chrome keeps what a page saves by its address.
+pub async fn listen(same: bool) -> Result<(SocketAddr, TcpListener)> {
+    let usual = if same { TcpListener::bind((Ipv4Addr::LOCALHOST, SAME)).await.ok() } else { None };
+    let listener = match usual {
+        Some(listener) => listener,
+        None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+    };
     Ok((listener.local_addr()?, listener))
 }
 

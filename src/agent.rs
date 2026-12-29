@@ -232,7 +232,7 @@ impl Agent {
         let (place, stop) = self.take(friend.name.clone())?;
         log::line(format!("A benchmark for {} begins", friend.name));
         let (out, mut answers) = mpsc::channel(16);
-        let work = run::run(job, connection.clone(), self.folder.join("profiles"), out, stop);
+        let work = run::run(job, connection.clone(), self.folder.clone(), out, stop);
         tokio::pin!(work);
         let report = loop {
             tokio::select! {

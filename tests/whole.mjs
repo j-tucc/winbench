@@ -70,10 +70,56 @@ const pairing = () => withAgent('pairing', 47910, [], async ({ own, control, cod
   assert.match((await found).out, /:47910\tWinbench \d/)
 })
 
+/** A page for a person outlasts any timeout, reloads and all, and ends well when its window is closed. */
+async function staying({ own, control, changed }) {
+  assert.match((await changed({ until_closed: true })).said, /no script/)
+  const seen = []
+  const watch = createServer((ask, answer) => {
+    seen.push(ask.url)
+    const next = ask.url === '/first' ? 'setTimeout(() => location.replace("/again"), 1500)' : ''
+    answer.writeHead(200, { 'content-type': 'text/html' })
+    answer.end(`<title>Stays</title><script>fetch('/size/' + innerWidth + '/' + typeof winbench + '/' + localStorage.seen); localStorage.seen = 'yes'; ${next}</script>`)
+  }).listen(0, '127.0.0.1')
+  await new Promise((done) => watch.once('listening', done))
+  /** Open it, wait, and close its window from outside, as a person does. A page may not close it. */
+  const open = async (change, folder, wait) => {
+    seen.length = 0
+    await writeFile(join(own, 'open.json'), JSON.stringify({ path: '/first', until_closed: true, timeout: 2, ...change }))
+    let ended = false
+    const opening = control(['run', join(own, 'open.json'), '--port', watch.address().port]).finally(() => (ended = true))
+    for (let i = 0; i < 100 && !ended && !seen.includes('/again'); i++) await new Promise((done) => setTimeout(done, 200))
+    await new Promise((done) => setTimeout(done, wait))
+    assert.ok(!ended, 'It closed by itself: ' + (ended && (await opening).said))
+    const profiles = join(own, 'agent', folder), [profile] = await readdir(profiles)
+    const [port] = (await readFile(join(profiles, profile, 'DevToolsActivePort'), 'utf8')).split('\n')
+    const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((one) => one.type === 'page')
+    await fetch(`http://127.0.0.1:${port}/json/close/${page.id}`)
+    const opened = await Promise.race([opening, new Promise((done) => setTimeout(done, 25000, { said: 'It did not end with its window' }))])
+    assert.equal(opened.code, 0, opened.said + opened.out)
+    assert.match(opened.said, /The page is open/)
+    assert.deepEqual(seen.filter((url) => !url.startsWith('/size') && !url.endsWith('.ico')), ['/first', '/again'])
+    return seen.find((url) => url.startsWith('/size/'))
+  }
+  try {
+    // Only a kept profile has what the page saved.
+    assert.match(await open({ keep: 'game' }, 'kept', 1000), /\/undefined$/)
+    assert.match(await open({ keep: 'game' }, 'kept', 1000), /\/yes$/)
+    // A run finds the same profile, and says that it was not cold.
+    const looked = await changed({ script: 'return localStorage.seen', keep: 'game', warm: 0 }, watch.address().port)
+    assert.equal(looked.code, 0, looked.said)
+    assert.deepEqual(JSON.parse(looked.out).runs.map((run) => [run.cold, run.result]), [[false, 'yes']])
+    // The wait is longer than its timeout.
+    assert.match(await open({}, 'profiles', 4000), /^\/size\/\d+\/undefined\/undefined$/)
+  } finally {
+    watch.closeAllConnections()
+    watch.close()
+  }
+}
+
 /** What a job gives, and what happens when it goes wrong. */
 const running = () => withAgent('running', 47912, ['--unlisted'], async ({ own, control, code }) => {
   assert.equal((await control(['pair'], code + '\n')).code, 0)
-  const run = (job) => control(['run', job, '--port', server.address().port, '--out', join(own, 'pictures')])
+  const run = (job, port = server.address().port) => control(['run', job, '--port', port, '--out', join(own, 'pictures')])
   const file = join(here, 'page', 'job.json')
   const [ran, second] = await Promise.all([run(file), new Promise((done) => setTimeout(done, 1500)).then(() => run(file))])
   assert.equal(ran.code, 0, ran.said + ran.out)
@@ -93,20 +139,21 @@ const running = () => withAgent('running', 47912, ['--unlisted'], async ({ own, 
   assert.equal((await readdir(join(own, 'pictures'))).length, 2)
 
   const job = JSON.parse(await readFile(file, 'utf8'))
-  const changed = async (change) => {
+  const changed = async (change, port) => {
     await writeFile(join(own, 'job.json'), JSON.stringify({ ...job, ...change }))
-    return run(join(own, 'job.json'))
+    return run(join(own, 'job.json'), port)
   }
   const thrown = await changed({ script: 'throw Error("oh no")' })
   assert.equal(thrown.code, 1)
   assert.match(thrown.said, /oh no/)
   const slow = await changed({ script: 'await new Promise(() => {})', timeout: 10 })
   assert.match(slow.said, /longer than 10 s/)
+  await staying({ own, control, changed })
   // Nothing is left of the profiles, and the agent is free again.
   assert.deepEqual(await readdir(join(own, 'agent', 'profiles')), [])
   const { busy, kept } = JSON.parse((await control(['info'])).out)
   assert.equal(busy, false)
-  assert.deepEqual(kept.map((one) => one.name).sort(), ['identity.json', 'paired.json', 'profiles', 'winbench.log'])
+  assert.deepEqual(kept.map((one) => one.name).sort(), ['identity.json', 'kept', 'paired.json', 'profiles', 'winbench.log'])
   assert.equal(kept.find((one) => one.name === 'profiles').bytes, 0)
 })
 

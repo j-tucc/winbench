@@ -44,6 +44,7 @@ pub struct Job {
     /// The path of the page on the controller's own server, such as `/?test`.
     pub path: String,
     /// The body of an async function that runs in the page once it has loaded. What it returns is the result.
+    #[serde(default)]
     pub script: String,
     /// The size of the page itself, in CSS pixels.
     #[serde(default = "width")]
@@ -74,6 +75,14 @@ pub struct Job {
     /// The most seconds that one run may take.
     #[serde(default = "timeout")]
     pub timeout: u64,
+    /// For a person who wants to use the page: leave it open until they close its window, however long that takes.
+    /// An agent that does not know this refuses the job, so it is only sent when it is wanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub until_closed: bool,
+    /// Keep the profile under this name and use it again the next time, for a page that is opened often and need not
+    /// compile its shaders anew. The first run is cold only if there is no such profile yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
 }
 
 fn width() -> u32 {
@@ -98,6 +107,18 @@ impl Job {
         ensure!(self.cold >= 1, "the first run is always cold, so cold must be at least 1");
         ensure!(self.cold.saturating_add(self.warm) <= 50, "at most 50 runs");
         ensure!((1..=3600).contains(&self.timeout), "timeout must be from 1 to 3600 seconds");
+        ensure!(
+            !self.until_closed || ((self.cold, self.warm) == (1, 0) && self.script.is_empty()),
+            "a page that stays open has one run and no script"
+        );
+        if let Some(name) = &self.keep {
+            ensure!(self.cold == 1, "a kept profile can be cold only once, so cold must be 1");
+            // It becomes the name of a folder.
+            ensure!(
+                (1..=40).contains(&name.len()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "a kept profile's name has small letters, digits and -, and at most 40 of them"
+            );
+        }
         Ok(())
     }
 }
@@ -220,5 +241,23 @@ mod tests {
         assert!(job(r#"{"path":"/","script":"","args":["--gpu-launcher=calc"]}"#).is_err());
         assert!(job(r#"{"path":"/","script":"","scale":9}"#).is_err());
         assert!(job(r#"{"path":"/","script":"","cold":0,"warm":1}"#).is_err());
+    }
+
+    #[test]
+    fn a_page_stays_open_only_when_asked() -> Result<()> {
+        assert!(job(r#"{"path":"/","until_closed":true}"#).is_ok());
+        assert!(job(r#"{"path":"/","until_closed":true,"warm":1}"#).is_err());
+        assert!(job(r#"{"path":"/","until_closed":true,"script":"return 1"}"#).is_err());
+        assert!(job(r#"{"path":"/","until_closed":true,"keep":"my-game-2"}"#).is_ok());
+        for name in ["", "..", "a/b", "a\\\\b", "C:", "Game", "con.txt"] {
+            assert!(job(&format!(r#"{{"path":"/","until_closed":true,"keep":"{name}"}}"#)).is_err(), "{name}");
+        }
+        assert!(job(r#"{"path":"/","script":"","keep":"game","warm":2}"#).is_ok());
+        assert!(job(r#"{"path":"/","script":"","keep":"game","cold":2}"#).is_err());
+        // An older agent knows no such field, so an ordinary job must not have it.
+        let plain: Job = serde_json::from_str(r#"{"path":"/","script":""}"#)?;
+        assert!(!serde_json::to_string(&plain)?.contains("until_closed"));
+        assert!(!serde_json::to_string(&plain)?.contains("keep"));
+        Ok(())
     }
 }

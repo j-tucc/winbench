@@ -62,7 +62,7 @@ pub fn uninstall() -> Result<()> {
     for file in ["identity.json", "paired.json"] {
         let _ = fs::remove_file(folder.join(file));
     }
-    for part in ["profiles", "updates"] {
+    for part in ["profiles", "kept", "updates"] {
         let _ = fs::remove_dir_all(folder.join(part));
     }
     win::say("Winbench no longer starts, and has forgotten the computers it was paired with.\n\nDelete the folder that opens now to remove the rest.");

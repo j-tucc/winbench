@@ -7,6 +7,9 @@ import { join } from 'node:path'
 
 assert.ok(process.env.CI && process.platform === 'win32', 'This is for CI on Windows only')
 const built = (name) => join(import.meta.dirname, '..', 'target', process.env.PROFILE ?? 'debug', name + '.exe')
+// Without these, Windows takes it for the installer of an old program and asks whether it ran correctly.
+const bytes = readFileSync(built('winbench'), 'latin1')
+for (const part of ['{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}', 'asInvoker']) assert.ok(bytes.includes(part), `The program has no ${part}`)
 const folder = join(process.env.LOCALAPPDATA, 'Winbench'), program = join(folder, 'winbench.exe')
 const pause = (ms) => new Promise((done) => setTimeout(done, ms))
 const log = () => readFileSync(join(folder, 'winbench.log'), 'utf8')

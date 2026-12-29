@@ -164,8 +164,13 @@ impl Hands {
     }
 }
 
-/// A folder that is deleted when it is no longer needed.
-struct Profile(PathBuf);
+/// A folder that is deleted when it is no longer needed, unless it is one to keep.
+struct Profile {
+    path: PathBuf,
+    keep: bool,
+    /// Nothing has used it yet.
+    new: bool,
+}
 
 impl Profile {
     fn new(folder: &Path) -> Result<Self> {
@@ -173,15 +178,30 @@ impl Profile {
         getrandom::fill(&mut name).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
         let path = folder.join(crate::identity::hex(&name));
         std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        Ok(Self { path, keep: false, new: true })
+    }
+
+    /// The one that has this name, which `Job::check` has looked at.
+    fn kept(folder: &Path, name: &str) -> Result<Self> {
+        let path = folder.join(name);
+        let new = !path.exists();
+        std::fs::create_dir_all(&path)?;
+        // Chrome leaves some of these each time, and needs none of them again.
+        for passing in ["Temp", "BrowserMetrics"] {
+            tidy(&path.join(passing));
+        }
+        Ok(Self { path, keep: true, new })
     }
 }
 
 impl Drop for Profile {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         // Windows may hold a file for a moment after Chrome has closed. Whatever is left goes before the next job.
         for _ in 0..25 {
-            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+            if std::fs::remove_dir_all(&self.path).is_ok() || !self.path.exists() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -189,11 +209,11 @@ impl Drop for Profile {
     }
 }
 
-/// Run all of a job. `profiles` is a folder for the profiles. Work ends early when `stop` turns true.
+/// Run all of a job. `folder` is where the agent keeps everything. Work ends early when `stop` turns true.
 pub async fn run(
     job: Job,
     connection: Connection,
-    profiles: PathBuf,
+    folder: PathBuf,
     out: mpsc::Sender<Answer>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<Report> {
@@ -201,35 +221,44 @@ pub async fn run(
     if machine::locked() {
         bail!("the PC is locked, so Chrome could not draw. Unlock it and try again");
     }
+    let profiles = folder.join("profiles");
     tidy(&profiles);
     let _awake = machine::awake();
     let mut report = Report { winbench: VERSION.to_owned(), machine: machine::machine(), job: job.clone(), runs: Vec::new() };
     // One address for all runs, because Chrome keeps what it caches by the address of the page.
-    let (address, listener) = tunnel::listen().await?;
+    let (address, listener) = tunnel::listen(job.keep.is_some()).await?;
     let url = format!("http://{address}{}", job.path);
     let way_back = tunnel::carry(listener, connection.clone());
     tokio::pin!(way_back);
     let of = job.cold + job.warm;
-    let mut profile = Profile::new(&profiles)?;
+    let mut profile = match &job.keep {
+        Some(name) => Profile::kept(&folder.join("kept"), name)?,
+        None => Profile::new(&profiles)?,
+    };
     for run in 1..=of {
-        let cold = run <= job.cold;
-        if cold && run > 1 {
+        if run > 1 && run <= job.cold {
             profile = Profile::new(&profiles)?;
         }
+        let cold = std::mem::take(&mut profile.new);
         out.send(Answer::Began { run, of, cold }).await.ok().context("the controller has gone")?;
         let mut one = Run { cold, busy_before: machine::busy().await, ..Run::default() };
         let mut problems = Vec::new();
-        let work = once(&job, &url, &profile.0, &out, &mut one, &mut problems);
+        let work = once(&job, &url, &profile.path, &out, &mut one, &mut problems);
         let ended = tokio::select! {
-            done = timeout(Duration::from_secs(job.timeout), work) => {
-                done.unwrap_or_else(|_| Err(anyhow::anyhow!("the run took longer than {} s", job.timeout)))
-            }
+            done = async {
+                if job.until_closed {
+                    return work.await;
+                }
+                timeout(Duration::from_secs(job.timeout), work)
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("the run took longer than {} s", job.timeout)))
+            } => done,
             _ = stop.wait_for(|stop| *stop) => Err(anyhow::anyhow!("stopped on the PC")),
             broken = &mut way_back => return broken.context("the way back to the controller broke").map(|()| report),
             reason = connection.closed() => return Err(reason).context("the controller has gone"),
         };
         one.problems = problems;
-        one.profile_parts = files::kept(&profile.0);
+        one.profile_parts = files::kept(&profile.path);
         one.profile_bytes = one.profile_parts.iter().map(|k| k.bytes).sum();
         one.profile_parts.truncate(6);
         one.error = ended.err().map(|e| format!("{e:#}"));
@@ -251,9 +280,75 @@ async fn once(
     problems: &mut Vec<String>,
 ) -> Result<()> {
     let mut chrome = Chrome::start(job, profile).await?;
-    let ended = visit(job, url, &mut chrome, out, run, problems).await;
+    let ended = if job.until_closed {
+        match stay(job, url, &mut chrome, out, run, problems).await {
+            // Whoever closes the window may do so at any moment, even while the page still loads.
+            Err(_) if !chrome.is_open().await => Ok(()),
+            ended => ended,
+        }
+    } else {
+        visit(job, url, &mut chrome, out, run, problems).await
+    };
     chrome.close().await;
     ended
+}
+
+/// Open the page for a person, and wait until they close its window. The page gets none of the helpers of a script.
+async fn stay(
+    job: &Job,
+    url: &str,
+    chrome: &mut Chrome,
+    out: &mpsc::Sender<Answer>,
+    run: &mut Run,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let (browser, page) = (chrome.browser.clone(), chrome.page.clone());
+    about_browser(&browser, run).await?;
+    for domain in ["Runtime.enable", "Log.enable", "Inspector.enable"] {
+        page.ask(domain, json!({})).await?;
+    }
+    // On a Mac, Chrome goes on without a window, so its end alone does not say that the window was closed.
+    browser.ask("Target.setDiscoverTargets", json!({ "discover": true })).await?;
+    let window = browser.ask("Browser.getWindowForTarget", json!({ "targetId": chrome.target })).await?;
+    let state = if job.fullscreen { "fullscreen" } else { "maximized" };
+    let bounds = json!({ "windowId": window.get("windowId"), "bounds": { "windowState": state } });
+    browser.ask("Browser.setWindowBounds", bounds).await?;
+    page.ask("Page.bringToFront", json!({})).await?;
+    go(&page, url).await?;
+    out.send(Answer::Log("The page is open, until somebody closes its window.".to_owned()))
+        .await
+        .ok()
+        .context("the controller has gone")?;
+    while let Some(event) = chrome.events.recv().await {
+        match event.method.as_str() {
+            "Target.targetDestroyed" if event.params.get("targetId").and_then(Value::as_str) == Some(&chrome.target) => {
+                break;
+            }
+            "Inspector.targetCrashed" => bail!("the page crashed"),
+            method => problems.extend(problem(method, &event.params).filter(|_| problems.len() < 200)),
+        }
+    }
+    Ok(())
+}
+
+async fn go(page: &Line, url: &str) -> Result<()> {
+    let gone = page.ask("Page.navigate", json!({ "url": url })).await?;
+    if let Some(error) = gone.get("errorText").and_then(Value::as_str) {
+        bail!("the page did not load ({error}). Is the server on the controller running?");
+    }
+    Ok(())
+}
+
+async fn about_browser(browser: &Line, run: &mut Run) -> Result<()> {
+    let version = browser.ask("Browser.getVersion", json!({})).await?;
+    run.browser = version.get("product").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let system = browser.ask("SystemInfo.getInfo", json!({})).await?;
+    run.gpu = json!({
+        "devices": system.pointer("/gpu/devices"),
+        "renderer": system.pointer("/gpu/auxAttributes/glRenderer"),
+        "webgpu": system.pointer("/gpu/featureStatus/webgpu"),
+    });
+    Ok(())
 }
 
 async fn visit(
@@ -265,8 +360,6 @@ async fn visit(
     problems: &mut Vec<String>,
 ) -> Result<()> {
     let (browser, page) = (chrome.browser.clone(), chrome.page.clone());
-    let version = browser.ask("Browser.getVersion", json!({})).await?;
-    run.browser = version.get("product").and_then(Value::as_str).unwrap_or_default().to_owned();
     for domain in ["Runtime.enable", "Page.enable", "Log.enable", "Inspector.enable"] {
         page.ask(domain, json!({})).await?;
     }
@@ -277,10 +370,7 @@ async fn visit(
 
     let mut hands = Hands { page: page.clone(), modifiers: 0 };
     let began = Instant::now();
-    let gone = page.ask("Page.navigate", json!({ "url": url })).await?;
-    if let Some(error) = gone.get("errorText").and_then(Value::as_str) {
-        bail!("the page did not load ({error}). Is the server on the controller running?");
-    }
+    go(&page, url).await?;
     let script = async {
         // The navigation has begun, so this is the new page, and it waits until all of it has loaded.
         page.evaluate(LOADED).await?;
@@ -313,13 +403,7 @@ async fn visit(
     run.load_ms = loaded.as_secs_f64() * 1000.0;
     run.result = result;
     run.page = page.evaluate(ABOUT_PAGE).await?;
-    let system = browser.ask("SystemInfo.getInfo", json!({})).await?;
-    run.gpu = json!({
-        "devices": system.pointer("/gpu/devices"),
-        "renderer": system.pointer("/gpu/auxAttributes/glRenderer"),
-        "webgpu": system.pointer("/gpu/featureStatus/webgpu"),
-    });
-    Ok(())
+    about_browser(&browser, run).await
 }
 
 const LOADED: &str =
@@ -399,7 +483,7 @@ pub fn tidy(profiles: &Path) {
     if profiles.exists()
         && let Err(e) = std::fs::remove_dir_all(profiles)
     {
-        log::line(format!("Could not delete old profiles: {e}"));
+        log::line(format!("Could not delete {}: {e}", profiles.display()));
     }
 }
 
